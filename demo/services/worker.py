@@ -3,7 +3,8 @@
 Delivery guarantees (at-least-once, made safe by idempotency):
 - an event being processed sits in a "processing" list, so a crash does not lose it;
 - a failed event is retried, then moved to a dead-letter queue instead of being dropped;
-- an order already processed is ignored, so a retry or a replay never counts twice.
+- an order already processed is ignored, so a retry or a replay never counts twice (the effects and the
+  "processed" marker are written in one transaction, so a crash cannot leave one without the other).
 """
 import json
 import logging
@@ -24,6 +25,7 @@ QUEUE = "order_events"
 PROCESSING = "order_events:processing"
 DLQ = "order_events:dlq"
 MAX_ATTEMPTS = 3
+HISTORY_SIZE = 3
 DEDUP_TTL_S = 24 * 3600
 DATASET_VERSION = "orders-2026-12-17"
 PRODUCER = "https://example.com/telemetry-case/pipeline-worker"
@@ -83,23 +85,29 @@ def _emit_lineage(event_type: str, run_id: str, order_id: str | None = None, err
     logging.getLogger("openlineage").info("openlineage_event", extra={"fields": {"openlineage": event}})
 
 
-def _update_features(user: str, items: list[dict], run_id: str) -> None:
+def _update_features(user: str, items: list[dict], run_id: str, order_id: str) -> None:
+    """Writes the history, the features and the "processed" marker in one Redis transaction, so a crash
+    leaves either all of it or none of it, and a retry never counts the same order twice."""
     dominant = Counter(item["category"] for item in items).most_common(1)[0][0]
-    store.lpush(f"history:{user}", dominant)
-    store.ltrim(f"history:{user}", 0, 2)
-    top_category = Counter(store.lrange(f"history:{user}", 0, -1)).most_common(1)[0][0]
+    recent = store.lrange(f"history:{user}", 0, HISTORY_SIZE - 2)
+    top_category = Counter([dominant, *recent]).most_common(1)[0][0]
 
     carrier: dict = {}
     propagate.inject(carrier)
-    store.hset(
-        f"features:{user}",
-        mapping={
-            "top_category": top_category,
-            "updated_at": time.time(),
-            "source_traceparent": carrier["traceparent"],
-            "run_id": run_id,
-        },
-    )
+    with store.pipeline(transaction=True) as tx:
+        tx.lpush(f"history:{user}", dominant)
+        tx.ltrim(f"history:{user}", 0, HISTORY_SIZE - 1)
+        tx.hset(
+            f"features:{user}",
+            mapping={
+                "top_category": top_category,
+                "updated_at": time.time(),
+                "source_traceparent": carrier["traceparent"],
+                "run_id": run_id,
+            },
+        )
+        tx.set(f"processed:{order_id}", 1, ex=DEDUP_TTL_S)
+        tx.execute()
 
 
 def _process(message: dict) -> None:
@@ -121,11 +129,10 @@ def _process(message: dict) -> None:
         try:
             update_attrs = {"batch.size": 1, "dataset.version": DATASET_VERSION, "openlineage.run_id": run_id}
             with tracer.start_as_current_span("pipeline.update_features", attributes=update_attrs):
-                _update_features(message["user"], message["items"], run_id)
+                _update_features(message["user"], message["items"], run_id, order_id)
         except Exception as exc:
             _emit_lineage("FAIL", run_id, order_id, error=str(exc))
             raise
-        store.set(f"processed:{order_id}", 1, ex=DEDUP_TTL_S)
         lag_histogram.record(time.time() - message["occurred_at"])
         _emit_lineage("COMPLETE", run_id, order_id)
 

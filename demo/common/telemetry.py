@@ -103,28 +103,66 @@ def _schema() -> dict:
 
 
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
-_PYTHON_TYPES = {"int": int, "string": str}
 
 
-def _validate_property(event: str, key: str, value: object, spec: dict) -> None:
-    kind = spec.get("type")
-    if kind in _PYTHON_TYPES and not isinstance(value, _PYTHON_TYPES[kind]):
-        raise ValueError(f"property '{key}' of '{event}' must be of type {kind}")
-    if kind == "enum" and value not in spec.get("values", []):
-        raise ValueError(f"'{value}' is not an allowed value for '{key}'")
+def _is_timestamp(value: object) -> bool:
+    try:
+        datetime.fromisoformat(str(value))
+    except ValueError:
+        return False
+    return isinstance(value, str)
+
+
+def _is_uuid(value: object) -> bool:
+    try:
+        uuid.UUID(str(value))
+    except ValueError:
+        return False
+    return isinstance(value, str)
+
+
+_TYPE_CHECKS = {
+    "int": lambda v, spec: isinstance(v, int) and not isinstance(v, bool),
+    "string": lambda v, spec: isinstance(v, str),
+    "map": lambda v, spec: isinstance(v, dict),
+    "uuid": lambda v, spec: _is_uuid(v),
+    "timestamp": lambda v, spec: _is_timestamp(v),
+    "enum": lambda v, spec: v in spec.get("values", []),
+}
+
+
+def _validate_field(owner: str, key: str, value: object, spec: dict) -> None:
+    check = _TYPE_CHECKS.get(spec.get("type"))
+    if check is not None and not check(value, spec):
+        raise ValueError(f"'{key}' of '{owner}' is not a valid {spec['type']}")
     if isinstance(value, str) and _EMAIL.search(value):
-        raise ValueError(f"property '{key}' of '{event}' looks like an email address")
+        raise ValueError(f"'{key}' of '{owner}' looks like an email address")
 
 
 def _validate_envelope(schema: dict, envelope: dict) -> None:
     for field, spec in schema["envelope"].items():
-        if field not in envelope:
+        if spec.get("set_by"):
             continue
-        value = envelope[field]
-        if spec.get("required") and value in (None, ""):
-            raise ValueError(f"envelope field '{field}' is required")
-        if spec.get("type") == "enum" and value not in spec["values"]:
-            raise ValueError(f"'{value}' is not an allowed value for '{field}'")
+        value = envelope.get(field)
+        if value in (None, ""):
+            if spec.get("required"):
+                raise ValueError(f"envelope field '{field}' is required")
+            continue
+        _validate_field("envelope", field, value, spec)
+
+
+def _validate_properties(name: str, schema: dict, properties: dict) -> None:
+    declared = schema["events"][name].get("properties", {})
+    forbidden = set(schema["naming"]["forbidden_in_properties"])
+    for key in properties:
+        if key in forbidden or key not in declared:
+            raise ValueError(f"property '{key}' is not declared for event '{name}'")
+    for key, spec in declared.items():
+        if key not in properties:
+            if spec.get("required", True):
+                raise ValueError(f"property '{key}' is required for event '{name}'")
+            continue
+        _validate_field(name, key, properties[key], spec)
 
 
 def emit_event(
@@ -138,23 +176,11 @@ def emit_event(
     **properties,
 ) -> None:
     """Emit a product event, refusing anything that does not follow events/schema.yaml: undeclared events or
-    properties, wrong types or enum values, missing envelope fields, and values that look like an email."""
+    properties, missing required fields, wrong types or enum values, and values that look like an email."""
     schema = _schema()
     spec = schema["events"].get(name)
     if spec is None:
         raise ValueError(f"event '{name}' is not declared in schema.yaml")
-
-    declared = spec.get("properties", {})
-    forbidden = set(schema["naming"]["forbidden_in_properties"])
-    for key, value in properties.items():
-        if key in forbidden or key not in declared:
-            raise ValueError(f"property '{key}' is not declared for event '{name}'")
-        _validate_property(name, key, value, declared[key])
-
-    _validate_envelope(
-        schema,
-        {"user_pseudo_id": user_pseudo_id, "session_id": session_id, "platform": platform, "app_version": app_version},
-    )
 
     event = {
         "event_id": str(uuid.uuid4()),
@@ -168,4 +194,6 @@ def emit_event(
         "trace_id": trace_id,
         "properties": properties,
     }
+    _validate_envelope(schema, event)
+    _validate_properties(name, schema, properties)
     logging.getLogger("product_events").info("product_event", extra={"fields": {"event": event}})

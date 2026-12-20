@@ -66,8 +66,9 @@ def create_order(body: OrderIn, x_user_pseudo_id: str = Header(...)) -> dict:
     span.set_attribute("order.items_count", len(body.items))
     span.set_attribute("order.recommended_items_count", recommended)
 
-    # Deliberate mistake: simulates a team leaking personal data into telemetry.
-    # The Collector is the safety net that removes it (see collector/config.yaml).
+    # Deliberate mistake: simulates a team putting personal data and free text into telemetry.
+    # The Collector is only a safety net: it deletes the denied key and masks email addresses, and it would
+    # not recognize a phone or an address in the note (see collector/config.yaml).
     span.set_attribute("user.email", body.contact_email)
     if body.delivery_note:
         span.set_attribute("order.delivery_note", body.delivery_note)

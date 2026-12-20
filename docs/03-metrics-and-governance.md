@@ -114,7 +114,7 @@ The first control is not collecting personal data. Three layers back it up:
 
 1. **At the source:** the shared SDK sends only allowlisted attributes, and the schema forbids email, phone, name and free text. The
    reference implementation enforces this for product events, and span attributes are not validated yet.
-2. **At the Collector:** a safety net deletes denied keys and masks emails and similar patterns in any value. In the reference
+2. **At the Collector:** a safety net deletes denied keys and masks email addresses in any value. It does not recognize phones, addresses or names, so free text never belongs in telemetry. In the reference
    implementation the backend leaks an email on purpose and the Collector removes it.
 3. **At storage:** users are identified only by a pseudonym. The reference implementation derives it with a keyed hash (HMAC) from one
    secret, which shows that no raw ID reaches telemetry. A plain hash is not anonymization. In production the identity service holds
@@ -170,9 +170,9 @@ comparison also catches the week's other changes, and the decision says so.
 
 | Status | What |
 |---|---|
-| **Implemented** | Event contract validation at emission (declared events and properties, types, enum values, envelope fields, values that look like an email). Personal data removal in the Collector. Allowlisted span-metric labels. `model.version`, `app_version` and `experiment.cohort` carried on the signals |
+| **Implemented** | Event contract validation at emission (declared events and properties, required fields, types, enum values, values that look like an email). Atomic, idempotent feature updates in the worker. Personal data removal in the Collector. Allowlisted span-metric labels. `model.version`, `app_version` and `experiment.cohort` carried on the signals |
 | **Simulated** | The acceptance counter, emitted by the simulated app (a list counts as exposed when rendered). The pseudonym, derived from one HMAC secret |
-| **Designed, not built** | The activation, engagement, retention and adoption metrics (defined in the schema, not computed). The order success SLI (the reference implementation has no metric or alert for it). Quarantine, expectations, reconciliation and the quality table. Per-user pseudonym mapping and deletion. Retention tiers, cost attribution and cardinality budgets. Server-side `order_placed` and its daily comparison. `service.version` and deploy records as execution events |
+| **Designed, not built** | Ingestion that sets `received_ts` on events. The activation, engagement, retention and adoption metrics (defined in the schema, not computed). The order success SLI (the reference implementation has no metric or alert for it). Quarantine, expectations, reconciliation and the quality table. Per-user pseudonym mapping and deletion. Retention tiers, cost attribution and cardinality budgets. Server-side `order_placed` and its daily comparison. `service.version` and deploy records as execution events |
 | **Declared, not emitted** | `feature_exposed`, in the schema without a producer |
 
 Metric definitions and thresholds are a starting set, to confirm with product analytics and the owning teams. The definitions do not depend on a specific warehouse.

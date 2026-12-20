@@ -16,13 +16,14 @@ naming:
     - exact_location
     - address
 
-# Fields present on EVERY event. Set by the shared SDK, not by feature teams.
+# Fields present on EVERY event. Set by the shared SDK, not by feature teams, except those marked set_by.
+# The shared library checks required fields and types at emission. Event properties are required unless `required: false`.
 envelope:
   event_id:        {type: uuid,      required: true,  note: "dedup key, idempotent ingestion"}
   event_name:      {type: string,    required: true}
   schema_version:  {type: int,       required: true}
   client_ts:       {type: timestamp, required: true,  note: "when it happened on the device"}
-  received_ts:     {type: timestamp, required: true,  note: "set by the collector; used to fix clock skew"}
+  received_ts:     {type: timestamp, required: true,  set_by: ingestion, note: "set when the event is ingested, used to fix clock skew (no ingestion in the POC)"}
   user_pseudo_id:  {type: string,    required: true,  note: "pseudonymous, never an email or raw id"}
   session_id:      {type: string,    required: true}
   platform:        {type: enum,      required: true,  values: [ios, android, web, backend]}
