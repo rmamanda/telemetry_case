@@ -1,0 +1,109 @@
+# Single source of truth for product events.
+# Web, Mobile and Backend all emit these exact names and fields.
+# Codegen (not included in this case) would generate typed clients from this file,
+# and CI would reject any event that is not declared here.
+
+schema_version: 1
+
+naming:
+  event_name: "object_action, snake_case, past tense (order_placed, not placeOrder)"
+  property_name: "snake_case"
+  forbidden_in_properties:      # rejected at emission by the shared library, even if declared
+    - free_text            # user-typed text can contain anything
+    - email
+    - phone
+    - full_name
+    - exact_location
+    - address
+
+# Fields present on EVERY event. Set by the shared SDK, not by feature teams.
+envelope:
+  event_id:        {type: uuid,      required: true,  note: "dedup key, idempotent ingestion"}
+  event_name:      {type: string,    required: true}
+  schema_version:  {type: int,       required: true}
+  client_ts:       {type: timestamp, required: true,  note: "when it happened on the device"}
+  received_ts:     {type: timestamp, required: true,  note: "set by the collector; used to fix clock skew"}
+  user_pseudo_id:  {type: string,    required: true,  note: "pseudonymous, never an email or raw id"}
+  session_id:      {type: string,    required: true}
+  platform:        {type: enum,      required: true,  values: [ios, android, web, backend]}
+  app_version:     {type: string,    required: true}
+  trace_id:        {type: string,    required: false, note: "links the product event to the technical trace"}
+  experiment_ctx:  {type: map,       required: false, note: "{experiment_key: variant} active for this user"}
+
+events:
+  account_created:
+    description: User finished sign-up.
+    properties:
+      signup_method: {type: enum, values: [email, google, apple]}
+
+  app_opened:
+    description: App came to foreground.
+    properties:
+      entry_point: {type: enum, values: [icon, push, deeplink]}
+
+  recommendations_viewed:
+    description: The recommendation list was shown to the user.
+    properties:
+      items_shown:     {type: int}
+      latency_ms:      {type: int,    note: "request to list rendered, measured on device"}
+      model_version:   {type: string}
+      personalization: {type: enum,   values: [personalized, fallback]}
+
+  recommended_item_added:
+    description: User added a recommended product to the cart.
+    properties:
+      position: {type: int, note: "0-based position in the list"}
+
+  order_placed:
+    description: User confirmed the purchase. The core value moment.
+    properties:
+      items_count:             {type: int}
+      recommended_items_count: {type: int}
+      order_value_bucket:      {type: enum, values: [small, medium, large]}
+
+  feature_exposed:
+    description: User was shown a feature or an experiment variant. Logged once per user and experiment, when actually seen.
+    properties:
+      feature_key: {type: string}
+      variant:     {type: string}
+
+# Metric definitions. One definition, computed in one place (the warehouse),
+# and every dashboard reads it from there. No team re-implements these.
+metrics:
+  activation_rate:
+    definition: "Share of new users (account_created) with >=1 order_placed within 14 days."
+    grain: signup_cohort_week
+    owner: product-analytics
+
+  weekly_active_buyers:
+    definition: "Distinct user_pseudo_id with >=1 order_placed in the ISO week."
+    note: "Counts completed purchases, not app_opened. Opening the app is not engagement."
+    owner: product-analytics
+
+  orders_per_buyer:
+    definition: "Median order_placed per weekly active buyer."
+    owner: product-analytics
+
+  weekly_retention:
+    definition: "Of users whose first order was in week 0, share with >=1 order in week N (N in 1, 4, 12). Week boundaries use the user's local timezone."
+    owner: product-analytics
+
+  recommendation_adoption:
+    definition: "Share of weekly active buyers with >=1 order containing a recommended item. Reported with time-to-first-use."
+    owner: product-analytics
+
+  recommendation_acceptance_rate:
+    definition: "recommended_item_added / items_shown (from recommendations_viewed). Quality metric of the model AND of the data feeding it."
+    owner: ml-platform
+
+  basket_attach_rate:
+    definition: "recommended_items_count / items_count over order_placed. Value contributed by the feature."
+    owner: ml-platform
+
+  recommendation_p95_latency:
+    definition: "p95 of recommendations_viewed.latency_ms."
+    owner: data-platform
+
+  feature_freshness_p95:
+    definition: "p95 age (seconds) of the user features at the moment the ranking model reads them. Data-reliability SLI."
+    owner: data-platform

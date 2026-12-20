@@ -1,0 +1,56 @@
+# Every alert carries: severity (sev1..sev3), owner (one team), scope and a runbook.
+# Severity is set by user impact. See docs/02-incident-playbook.md for the scale and the response flow.
+groups:
+  - name: purchase-journey
+    rules:
+      # Degraded speed, measured on the device. The endpoint belongs to commerce-backend, which is first responder
+      # and hands over to ml-platform if triage points at the model.
+      - alert: RecommendationLatencySLOBreach
+        expr: |
+          histogram_quantile(0.95, sum by (le) (
+            rate(traces_span_metrics_duration_milliseconds_bucket{service_name="mobile-app-sim",span_name="user.action.view_recommendations"}[1m])
+          )) > 1000
+        for: 30s
+        labels: {severity: sev2, owner: commerce-backend, scope: recommendation-api}
+        annotations:
+          summary: "p95 of 'view recommendations' above 1s (user-measured)"
+          runbook: "docs/02-incident-playbook.md#4-loud-failure"
+
+      # SILENT failure, detected at the DATA layer: the model reads outdated features.
+      - alert: FeatureFreshnessSLOBreach
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(reco_feature_age_seconds_bucket[1m]))) > 15
+        for: 30s
+        labels: {severity: sev2, owner: data-engineering, scope: feature-pipeline}
+        annotations:
+          summary: "p95 age of user features above 15s when the model reads them"
+          runbook: "docs/02-incident-playbook.md#3-silent-failure"
+
+      # Early warning: fires before freshness is hurt, so no user impact yet.
+      - alert: PipelineBacklog
+        expr: max(pipeline_queue_depth) > 50
+        for: 30s
+        labels: {severity: sev3, owner: data-engineering, scope: feature-pipeline}
+        annotations:
+          summary: "Order events are piling up: the pipeline is not consuming"
+          runbook: "docs/02-incident-playbook.md#3-silent-failure"
+
+      # Events the pipeline gave up on after retries. Data is not lost, but someone must look at it.
+      - alert: PipelineDeadLetters
+        expr: max(pipeline_dlq_depth) > 0
+        for: 30s
+        labels: {severity: sev3, owner: data-engineering, scope: feature-pipeline}
+        annotations:
+          summary: "Events were given up on after retries and sit in the dead-letter queue"
+          runbook: "docs/02-incident-playbook.md#2-alerts-severity-owner-and-response-flow"
+
+      # SILENT failure, detected at the PRODUCT layer. Spans scopes: product-analytics is first responder
+      # and the fix owner is whichever scope triage finds.
+      - alert: RecommendationAcceptanceDrop
+        expr: |
+          sum(rate(product_reco_items_added_total[1m])) / sum(rate(product_reco_items_shown_total[1m])) < 0.5
+        for: 1m
+        labels: {severity: sev2, owner: product-analytics, scope: product-outcome}
+        annotations:
+          summary: "Recommendation acceptance fell below 50% (baseline is ~72%)"
+          runbook: "docs/02-incident-playbook.md#3-silent-failure"

@@ -1,0 +1,86 @@
+# The Collector is the control point of the platform: privacy, sampling and metrics
+# are enforced here once, so no team has to get them right on its own.
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 256
+
+  # Layer 1: drop attributes that must never reach storage (denied keys).
+  attributes/pii_keys:
+    actions:
+      - key: user.email
+        action: delete
+      - key: user.phone
+        action: delete
+
+  # Layer 2: scrub personal data that slipped into values of any other key.
+  redaction:
+    allow_all_keys: true
+    blocked_values:
+      - '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
+    summary: info
+
+  # Cost control: keep every error and every slow trace, plus a 25% baseline.
+  tail_sampling:
+    decision_wait: 10s
+    num_traces: 20000
+    policies:
+      - name: keep-errors
+        type: status_code
+        status_code:
+          status_codes: [ERROR]
+      - name: keep-slow
+        type: latency
+        latency:
+          threshold_ms: 2000
+      - name: baseline
+        type: probabilistic
+        probabilistic:
+          sampling_percentage: 25
+
+  batch: {}
+
+connectors:
+  # RED metrics are derived from spans BEFORE sampling, so rates stay accurate
+  # even though most normal traces are dropped.
+  spanmetrics:
+    histogram:
+      explicit:
+        buckets: [100ms, 250ms, 500ms, 1s, 2s, 5s, 10s, 20s]
+    dimensions:
+      - name: model.version
+      - name: experiment.cohort
+      - name: features.stale
+    metrics_flush_interval: 5s
+  forward/sampling: {}
+
+exporters:
+  otlp/tempo:
+    endpoint: tempo:4317
+    tls:
+      insecure: true
+  prometheus:
+    endpoint: 0.0.0.0:8889
+    resource_to_telemetry_conversion:
+      enabled: true
+
+service:
+  pipelines:
+    traces/ingest:
+      receivers: [otlp]
+      processors: [memory_limiter, attributes/pii_keys, redaction]
+      exporters: [spanmetrics, forward/sampling]
+    traces/sampled:
+      receivers: [forward/sampling]
+      processors: [tail_sampling, batch]
+      exporters: [otlp/tempo]
+    metrics:
+      receivers: [otlp, spanmetrics]
+      processors: [batch]
+      exporters: [prometheus]
